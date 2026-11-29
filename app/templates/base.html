@@ -23,6 +23,9 @@
             <a href="{{ url_for('admin.cycle_view', period_id=prev_cycle.id) }}" class="nav-link nav-link-cycle">🕘 מחזור קודם</a>
             {% endif %}
             <a href="{{ url_for('admin.health') }}" class="nav-link nav-link-health {% if request.endpoint == 'admin.health' %}active{% endif %}" title="בדיקת תקינות"><span class="nl-icon">✅</span><span class="nl-label">בדיקת תקינות</span></a>
+            {# Same screen the agents have. An admin opens it on the agent
+               picker, so it belongs in the admin nav of every admin account. #}
+            <a href="{{ url_for('main.agent_rake_breakdown') }}" class="nav-link {% if request.endpoint == 'main.agent_rake_breakdown' %}active{% endif %}" style="{% if request.endpoint == 'main.agent_rake_breakdown' %}color:#fff;{% else %}color:#4cc9f0;{% endif %} font-weight:600;">🎯 פירוט רייק</a>
             {% endif %}
             <a href="{{ url_for('main.dashboard') }}" class="nav-link {% if request.endpoint == 'main.dashboard' %}active{% endif %}">דשבורד</a>
             {% if current_user.role == 'agent' %}

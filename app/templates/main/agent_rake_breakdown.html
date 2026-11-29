@@ -70,6 +70,16 @@
   .rb-hint { font-size:0.78rem; color:#8a6400; background:#fff8e6;
              border:1px solid #e8c56a; border-radius:8px;
              padding:0.5rem 0.8rem; margin-bottom:0.9rem; }
+  .rb-pick { display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem;
+             background:#fff; border-radius:12px; padding:0.6rem 0.8rem;
+             box-shadow:0 1px 6px rgba(0,0,0,0.07); margin-bottom:0.9rem; }
+  .rb-pick-l { font-size:0.8rem; font-weight:700; color:#555;
+               margin-inline-end:0.3rem; }
+  .rb-chip { display:inline-block; padding:0.3rem 0.7rem; border-radius:999px;
+             border:1px solid #d8d8e2; background:#f7f7fb; color:#333;
+             font-size:0.8rem; font-weight:600; text-decoration:none; }
+  .rb-chip:hover { border-color:#4cc9f0; color:#1b7f9e; }
+  .rb-chip.on { background:#1a1a2e; border-color:#1a1a2e; color:#fff; }
 </style>
 
 {% set rows = rake_refund_list|default([]) %}
@@ -98,19 +108,39 @@
 {% set t_mtt  = ns.mtt %}
 {% set t_rake = ns.rake %}
 {% set t_ref  = ns.ref %}
+{# Admin with no agent selected: picker only, no zeroed cards. #}
+{% set rb_pick_only = rb_agents is defined and rb_agents
+                     and not request.args.get('view_as') %}
 
 <div class="rb-head">
     <div>
         <h1 class="rb-title">פירוט רייק לפי סוג משחק</h1>
         <p class="rb-sub">
+            {% if rb_pick_only %}
+            בחר סוכן כדי לראות את פירוט הרייק שלו — בדיוק אותו מסך ואותם מספרים
+            שהסוכן עצמו רואה.
+            {% else %}
             כל מי שמוגדר לו אחוז החזר — כמה רייק הוא ייצר בקש (רינג גיים), כמה בטורנירים,
             וההחזר שיוצא מכל אחד לפי האחוזים שלו.
+            {% endif %}
             {% if period %}<br>תקופה: {{ period }}{% endif %}
         </p>
     </div>
     <a href="{{ url_for('main.dashboard') }}" class="btn btn-outline btn-sm">← חזור לדשבורד</a>
 </div>
 
+{% if rb_agents is defined and rb_agents %}
+<div class="rb-pick">
+    <span class="rb-pick-l">סוכן:</span>
+    {% for a in rb_agents %}
+    <a href="{{ url_for('main.agent_rake_breakdown', view_as=a.player_id) }}"
+       class="rb-chip {% if request.args.get('view_as') == a.player_id %}on{% endif %}"
+       title="{{ a.player_id }}">{{ a.username }}</a>
+    {% endfor %}
+</div>
+{% endif %}
+
+{% if not rb_pick_only %}
 <div class="rb-cards">
     <div class="rb-card"><div class="rb-card-v" style="color:#1b7f9e;">{{ t_ring|comma }}</div>
         <div class="rb-card-l">רייק קש</div></div>
@@ -121,6 +151,7 @@
     <div class="rb-card"><div class="rb-card-v" style="color:#667eea;">{{ t_ref|comma }}</div>
         <div class="rb-card-l">סה״כ החזר</div></div>
 </div>
+{% endif %}
 
 {% if can_edit_mtt %}
 <div class="rb-hint">
@@ -235,7 +266,10 @@
     זה הסכום הנקי, כי החזר של שחקן מקונן כבר מנוכה מחלקו של הסוכן שמעליו.
 </div>
 {% else %}
-<div class="rb-empty">אין עדיין ישויות עם אחוז החזר רייק מוגדר.</div>
+<div class="rb-empty">
+    {% if rb_pick_only %}בחר סוכן מהרשימה שלמעלה.
+    {% else %}אין עדיין ישויות עם אחוז החזר רייק מוגדר.{% endif %}
+</div>
 {% endif %}
 </div>
 

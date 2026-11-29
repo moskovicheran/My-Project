@@ -603,6 +603,44 @@ def dashboard():
     return _dashboard_impl()
 
 
+def _rb_agent_choices():
+    """Every agent an admin may open the rake-breakdown screen for.
+
+    The overview managers first (that is the order the admin panel uses),
+    then any other user with role='agent' — those are exactly the accounts
+    that have this screen of their own.
+    """
+    from app.models import User
+    from app.routes.admin import OVERVIEW_MANAGERS
+
+    seen, out = set(), []
+    for username, pid in OVERVIEW_MANAGERS:
+        if pid and pid not in seen:
+            seen.add(pid)
+            out.append({'player_id': pid, 'username': username})
+    try:
+        for u in User.query.filter_by(role='agent').order_by(User.username).all():
+            if u.player_id and u.player_id not in seen:
+                seen.add(u.player_id)
+                out.append({'player_id': u.player_id, 'username': u.username})
+    except Exception:
+        pass
+    return out
+
+
+@main_bp.app_context_processor
+def _inject_rb_agents():
+    """The agent picker on the rake-breakdown screen, for admins only.
+
+    Scoped to that one endpoint so the extra query never rides along on any
+    other page.
+    """
+    if (request.endpoint == 'main.agent_rake_breakdown'
+            and getattr(current_user, 'role', None) == 'admin'):
+        return {'rb_agents': _rb_agent_choices()}
+    return {}
+
+
 @main_bp.route('/agent/rake-breakdown')
 @login_required
 def agent_rake_breakdown():
@@ -611,29 +649,34 @@ def agent_rake_breakdown():
     Deliberately renders from the SAME computation as the dashboard
     (_dashboard_impl) with a different template, so the two screens can
     never show different numbers for the same refund.
+
+    Every admin reaches it too, from their own nav. An admin has no agency of
+    his own, so with no ?view_as the screen opens on the agent picker rather
+    than a table with nothing to sum; picking an agent renders exactly what
+    that agent sees himself.
     """
     is_agent = (getattr(current_user, 'role', None) == 'agent'
                 and getattr(current_user, 'player_id', None))
-    is_admin_preview = (getattr(current_user, 'role', None) == 'admin'
-                        and request.args.get('view_as'))
-    if not (is_agent or is_admin_preview):
+    is_admin = getattr(current_user, 'role', None) == 'admin'
+    if not (is_agent or is_admin):
         return redirect(url_for('main.dashboard'))
+    if is_admin and not request.args.get('view_as'):
+        return render_template('main/agent_rake_breakdown.html')
     return _dashboard_impl(template_override='main/agent_rake_breakdown.html')
 
 
-# Agents allowed to set the tournament % for their OWN downstream entities
-# from the breakdown page. Everyone else still goes through the admin screen.
-# Same shape as the Kenny777 dashboard gate: a player_id, nothing date-based.
-MTT_PCT_SELF_SERVE_IDS = {'4406-1298'}        # Mangisto San
-
-
 def _can_self_serve_mtt():
-    """(allowed, sa_id) for the CURRENT user on the breakdown page."""
+    """(allowed, sa_id) for the CURRENT user on the breakdown page.
+
+    Every agent sets the tournament % for his own downstream entities from
+    here; the cash % stays admin-only. agent_set_mtt_pct re-checks server
+    side that the posted entity really sits under the caller.
+    """
     role = getattr(current_user, 'role', None)
     pid = getattr(current_user, 'player_id', None)
     if role == 'admin':
         return True, (request.args.get('view_as') or request.form.get('view_as') or '')
-    if role == 'agent' and pid and pid in MTT_PCT_SELF_SERVE_IDS:
+    if role == 'agent' and pid:
         return True, pid
     return False, None
 
@@ -2742,7 +2785,10 @@ def _dashboard_impl(template_override=None):
         # Ascending by date so the earliest game of the cycle appears first, latest last
         session_list.sort(key=lambda x: x.get('date', ''))
 
-        # Per-date stats (hands, rake) — needed for calendar filtering of top cards
+        # Per-date stats (hands, rake, tournament rake) — needed for calendar
+        # filtering of the top cards. mtt is carried per day so the client-side
+        # recompute can apply a separate tournament % instead of taking the
+        # cash rate on the whole figure.
         active_daily = (DailyPlayerStats.query
                         .join(DailyUpload, DailyPlayerStats.upload_id == DailyUpload.id)
                         .add_columns(DailyUpload.upload_date)
@@ -2753,9 +2799,11 @@ def _dashboard_impl(template_override=None):
             key = d.strftime('%Y-%m-%d') if d else ''
             if not key:
                 continue
-            cur = daily_stats_map.setdefault(key, {'hands': 0, 'rake': 0, 'source': 'active'})
+            cur = daily_stats_map.setdefault(
+                key, {'hands': 0, 'rake': 0, 'mtt': 0, 'source': 'active'})
             cur['hands'] += ds.hands or 0
             cur['rake'] += ds.rake or 0
+            cur['mtt'] += getattr(ds, 'mtt_rake', 0) or 0
 
         arc_daily = (ArchivedPlayerStats.query
                      .join(ArchivedUpload,
@@ -2769,9 +2817,11 @@ def _dashboard_impl(template_override=None):
             key = d.strftime('%Y-%m-%d') if d else ''
             if not key or key in daily_stats_map:
                 continue
-            cur = daily_stats_map.setdefault(key, {'hands': 0, 'rake': 0, 'source': 'archived'})
+            cur = daily_stats_map.setdefault(
+                key, {'hands': 0, 'rake': 0, 'mtt': 0, 'source': 'archived'})
             cur['hands'] += ds.hands or 0
             cur['rake'] += ds.rake or 0
+            cur['mtt'] += getattr(ds, 'mtt_rake', 0) or 0
 
         # Get transfers for this player
         player_transfers = MoneyTransfer.query.filter(
@@ -3989,10 +4039,17 @@ def agent_collection_report(cycle_id):
             for rc in RakeConfig.query.filter(
                     RakeConfig.entity_type == _et,
                     RakeConfig.entity_id.in_(_pids)).all():
-                _pcfg.setdefault(rc.entity_id, rc.rake_percent)
+                _pcfg.setdefault(rc.entity_id,
+                                 (rc.rake_percent, rc.mtt_rake_percent))
     for r in _all:
-        _pct = _pcfg.get(r.get('player_id'), 0)
-        r['rake_refund'] = round(float(r.get('rake') or 0) * _pct / 100, 2)
+        _pct, _mtt_pct = _pcfg.get(r.get('player_id'), (0, None))
+        # A player with a separate tournament % has to show the SAME refund
+        # here as on the dashboard and the rake-breakdown screen: the cash
+        # rate on his ring rake, the tournament rate on his MTT rake. Taking
+        # the cash rate on the whole figure over-pays the tournament part
+        # whenever the tournament rate is the lower of the two.
+        r['rake_refund'] = _agent_rake_amount(
+            r.get('rake'), r.get('mtt_rake'), _pct, _mtt_pct)
         r['out_with_refund'] = round(float(r.get('base') or 0) + r['rake_refund'], 2)
     return render_template(
         'main/collection_report.html',

@@ -19,6 +19,11 @@ var _allSessions = {{ sessions | tojson }};  // active + archived (last 90 days)
 var _activeDates = new Set({{ active_dates | tojson }});
 var _dailyStatsMap = {{ daily_stats_map | tojson }};
 var _rakeRefundPct = {{ (0 if current_user.username in ['יבגני', 'דוואי'] else rake_refund_pct | default(0)) | tojson }};
+// Separate tournament rate, or null when one rate covers everything. The
+// server already rendered the card with this split; the recompute below has
+// to use it too, or picking a date would silently revert the card to the
+// cash rate on the whole rake.
+var _rakeRefundMttPct = {{ (None if current_user.username in ['יבגני', 'דוואי'] else rake_refund_mtt_pct | default(None, true)) | tojson }};
 var _collectionRake = {{ collection_rake | default(0) | tojson }};
 var _selectedDates = []; // array of 0-2 endpoint dates (range-select like agent dashboard)
 
@@ -87,16 +92,29 @@ function applyFilter() {
     var datesForHands = range.length
         ? range
         : Object.keys(_dailyStatsMap).filter(function(d) { return (_dailyStatsMap[d] || {}).source === 'active'; });
-    var totalHands = 0, totalRake = 0;
+    var totalHands = 0, totalRake = 0, totalMtt = 0;
     datesForHands.forEach(function(d) {
         var ds = _dailyStatsMap[d];
-        if (ds) { totalHands += ds.hands || 0; totalRake += ds.rake || 0; }
+        if (ds) {
+            totalHands += ds.hands || 0;
+            totalRake += ds.rake || 0;
+            totalMtt += ds.mtt || 0;
+        }
     });
     var handsEl = document.getElementById('stat-hands');
     if (handsEl) handsEl.textContent = Math.round(totalHands).toLocaleString('en-US');
     var rrEl = document.getElementById('stat-rake-refund');
-    if (rrEl && _rakeRefundPct) {
-        var rr = Math.round(totalRake * _rakeRefundPct) / 100;
+    if (rrEl && (_rakeRefundPct || _rakeRefundMttPct !== null)) {
+        var rr;
+        if (_rakeRefundMttPct === null) {
+            rr = Math.round(totalRake * _rakeRefundPct) / 100;
+        } else {
+            // Same clamp as the server: a stale or partial split can never
+            // push the refund outside what a single rate would allow.
+            var m = Math.max(0, Math.min(totalMtt, Math.max(totalRake, 0)));
+            rr = Math.round((totalRake - m) * _rakeRefundPct
+                            + m * _rakeRefundMttPct) / 100;
+        }
         rrEl.textContent = rr.toLocaleString('he-IL', {minimumFractionDigits:2, maximumFractionDigits:2});
     }
 
