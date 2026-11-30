@@ -228,14 +228,19 @@ function toggleKhCmp(){ var e=document.getElementById('khCmp'); if(e) e.hidden=!
    raise and 500 the page.
    A tournament % of 0 is a real split, so the test is "is not none", never
    truthiness. #}
-{% set split_ns = namespace(rows=[], ring=0, mtt=0, refund=0) %}
+{% set split_ns = namespace(rows=[], ring=0, mtt=0, refund=0, ring_amt=0, mtt_amt=0) %}
 {% for r in rake_refund_list|default([]) %}
   {% if r.get('mtt_rake_pct') is not none %}
     {% set _ = split_ns.rows.append(r) %}
     {% set _sm = r.get('mtt_rake', 0) or 0 %}
+    {% set _sr = (r.get('total_rake', 0) or 0) - _sm %}
     {% set split_ns.mtt = split_ns.mtt + _sm %}
-    {% set split_ns.ring = split_ns.ring + ((r.get('total_rake', 0) or 0) - _sm) %}
+    {% set split_ns.ring = split_ns.ring + _sr %}
     {% set split_ns.refund = split_ns.refund + (r.get('refund', 0) or 0) %}
+    {% set split_ns.ring_amt = split_ns.ring_amt
+                               + (_sr * (r.get('rake_pct', 0) or 0) / 100) %}
+    {% set split_ns.mtt_amt = split_ns.mtt_amt
+                              + (_sm * (r.get('mtt_rake_pct', 0) or 0) / 100) %}
   {% endif %}
 {% endfor %}
 {% set split_rows = split_ns.rows %}
@@ -450,6 +455,10 @@ function toggleRakeRefund() {
         {% for r in split_rows %}
         {% set _m = r.get('mtt_rake', 0) or 0 %}
         {% set _ring = (r.get('total_rake', 0) or 0) - _m %}
+        {# what each part is actually worth, in money #}
+        {% set _ring_amt = (_ring * (r.get('rake_pct', 0) or 0) / 100)|round(2) %}
+        {% set _mtt_amt = (_m * (r.get('mtt_rake_pct', 0) or 0) / 100)|round(2) %}
+        {% set _parts_sum = (_ring_amt + _mtt_amt)|round(2) %}
         <div style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #f3e6d8; font-size:0.9rem; gap:0.5rem; flex-wrap:wrap;">
             <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
                 <strong>{{ r.nick }}</strong>
@@ -459,15 +468,22 @@ function toggleRakeRefund() {
                 {% endif %}
             </div>
             <div style="display:flex; gap:0.6rem 1rem; align-items:center; flex-wrap:wrap; justify-content:flex-end;">
-                <span class="muted">קש {{ _ring|round(2)|comma }} × <strong style="color:#667eea;">{{ r.rake_pct|round(1) }}%</strong></span>
-                <span class="muted">טורנירים {{ _m|comma }} × <strong style="color:#b2560d;">{{ r.mtt_rake_pct|round(1) }}%</strong></span>
-                <span style="color:#667eea; font-weight:700;">החזר {{ r.refund|comma }}</span>
+                <span class="muted" style="white-space:nowrap;">קש {{ _ring|round(2)|comma }} × <strong style="color:#667eea;">{{ r.rake_pct|round(1) }}%</strong> = <strong style="color:#667eea;">{{ _ring_amt|comma }}</strong></span>
+                <span class="muted" style="white-space:nowrap;">טורנירים {{ _m|comma }} × <strong style="color:#b2560d;">{{ r.mtt_rake_pct|round(1) }}%</strong> = <strong style="color:#b2560d;">{{ _mtt_amt|comma }}</strong></span>
+                <span style="color:#667eea; font-weight:700; white-space:nowrap;">החזר {{ r.refund|comma }}</span>
+                {% if (r.get('paid_to_players', 0) or 0) > 0.005 %}
+                <span class="muted" style="font-size:0.72rem; white-space:nowrap;"
+                      title="סכום שני החלקים הוא הברוטו של השורה; ההחזר כאן הוא נטו אחרי ההחזרים לשחקנים שתחתיו">
+                    (ברוטו {{ (r.get('gross') or _parts_sum)|round(2)|comma }} − {{ r.paid_to_players|round(2)|comma }} לשחקנים)
+                </span>
+                {% endif %}
             </div>
         </div>
         {% endfor %}
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.3rem; padding:0.6rem 0 0; font-size:0.86rem; color:#8a6400;">
             <span>סה"כ בשורות אלו</span>
-            <span>קש {{ split_ns.ring|round(2)|comma }} · טורנירים {{ split_ns.mtt|round(2)|comma }}</span>
+            <span>קש {{ split_ns.ring|round(2)|comma }} → <strong>{{ split_ns.ring_amt|round(2)|comma }}</strong>
+                  · טורנירים {{ split_ns.mtt|round(2)|comma }} → <strong>{{ split_ns.mtt_amt|round(2)|comma }}</strong></span>
         </div>
         <div style="margin-top:0.6rem; padding:0.7rem 0.8rem; background:#fff6ec; border:1px solid #f0d9c0; border-radius:10px; font-size:0.78rem; color:#8a6400; line-height:1.5;">
             <strong>אין כאן ספירה כפולה.</strong>
