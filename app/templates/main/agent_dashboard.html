@@ -826,6 +826,25 @@ function toggleMyRake() {
                 <a href="{{ url_for('main.export_single_agent', agent_id=ag_id, dates=selected_dates|join(',') if selected_dates else None) }}" class="btn btn-outline btn-sm" onclick="event.stopPropagation();" style="color:#217346; font-weight:bold; font-size:0.75rem;">📥 XLS</a>
             </div>
         </div>
+        {# Cash vs tournaments for this agent — only for rows that really are on
+           two rates. Every figure comes ready from the route (agent_split_lines),
+           so this block does no arithmetic and cannot disagree with the chip. #}
+        {% set _sp = (agent_split_lines|default({})).get(ag_id) %}
+        {% if _sp %}
+        <div class="agent-split-line">
+            <div class="asl-parts">
+                <span><span class="asl-base">קש</span> <span class="asl-k">{{ _sp.pct_s }}%</span> = <span class="asl-k">{{ _sp.cash_amt|comma }}</span></span>
+                <span class="asl-dot">•</span>
+                <span><span class="asl-base">טורנירים</span> <span class="asl-t">{{ _sp.mtt_pct_s }}%</span> = <span class="asl-t">{{ _sp.mtt_amt|comma }}</span></span>
+            </div>
+            <div class="asl-end">
+                {% if _sp.via_player %}
+                <span class="asl-note" title="הפיצול מוגדר ברמת השחקן ולא ברמת הסוכן, ולכן אין אחוז על שורת הסוכן">מוגדר ברמת השחקן</span>
+                {% endif %}
+                <span class="asl-sum" title="קש {{ _sp.ring|comma }} · טורנירים {{ _sp.mtt|comma }}">סה"כ {{ _sp.total|comma }}</span>
+            </div>
+        </div>
+        {% endif %}
         <div class="accordion-body" style="display:none; padding:0.5rem 1rem;">
             <table class="table" style="margin:0; font-size:0.95rem;">
                 <thead><tr><th>שחקן</th><th>Rake</th><th>רווח/הפסד</th><th></th></tr></thead>
@@ -1064,6 +1083,32 @@ body.dark .accordion-body { border-top-color: #333; }
     background: linear-gradient(90deg, #f0f7ff, #e8f4fd);
     border-top: 2px solid #4361ee;
 }
+/* Cash vs tournaments, as its own line under an agent row */
+.agent-split-line {
+    display: flex; justify-content: space-between; align-items: center;
+    flex-wrap: wrap; gap: 0.3rem 0.9rem;
+    padding: 0.4rem 0.9rem; font-size: 0.79rem;
+    background: linear-gradient(90deg, #faf7ff, #f4f0fd);
+    border-top: 1px dashed #ded4f5;
+}
+.agent-split-line .asl-parts { display: flex; align-items: center;
+                               gap: 0.3rem 0.6rem; flex-wrap: wrap; }
+.agent-split-line .asl-end { display: flex; align-items: center;
+                             gap: 0.6rem; flex-wrap: wrap; }
+.agent-split-line .asl-k { color: #0a7a70; font-weight: 700; }
+.agent-split-line .asl-t { color: #5b3fa8; font-weight: 700; }
+.agent-split-line .asl-base { color: #9aa0ad; font-weight: 600; }
+.agent-split-line .asl-dot { color: #cfd4de; }
+.agent-split-line .asl-sum { color: #4a5060; font-weight: 700; }
+.agent-split-line .asl-note { color: #b2560d; font-weight: 700; font-size: 0.72rem; }
+body.dark .agent-split-line {
+    background: linear-gradient(90deg, #211c33, #1d1a2e);
+    border-top-color: #3a3157;
+}
+body.dark .agent-split-line .asl-k { color: #4fd1c5; }
+body.dark .agent-split-line .asl-t { color: #a78bfa; }
+body.dark .agent-split-line .asl-base { color: #8a8f9c; }
+body.dark .agent-split-line .asl-sum { color: #d7dae2; }
 body.dark .rake-net-row { background: linear-gradient(90deg, #1a2744, #1e2d4a); }
 body.dark .rake-split-badge { background: linear-gradient(135deg, #5a6fd6, #6a4098); }
 

@@ -138,6 +138,18 @@ def _mtt_by_player(use_archive=False, archive_buckets=None, upload_ids=None):
         return {}
 
 
+def _today():
+    """Today's date, for callers that cannot touch the name `date`.
+
+    `_dashboard_impl` does `from datetime import date, timedelta` part-way
+    through its body, which makes `date` a FUNCTION-LOCAL for the whole
+    function — so reading `date` anywhere earlier in it raises
+    UnboundLocalError and 500s the dashboard. Anything in that function that
+    needs today's date goes through this module-level helper instead.
+    """
+    return date.today()
+
+
 def _agent_rake_amount(rake, mtt, pct, mtt_pct):
     """Rake × the agent's deal, honouring a separate tournament rate."""
     rake = float(rake or 0)
@@ -2613,6 +2625,68 @@ def _dashboard_impl(template_override=None):
             if _r.get('player_id') and _r.get('player_id') in _paid_rake_pids:
                 _r['paid'] = True
 
+        # ── TRIAL (Mangisto San, 4406-1298): the "שלי / נשאר לי" extras that
+        #    kenny777 has, on his own dashboard for two days so he can say
+        #    whether they suit him. Opened 2026-12-01 at the user's request.
+        #    It EXPIRES BY ITSELF after 2026-12-02 — from 2026-12-03 his
+        #    dashboard is back to the plain refund panel with nothing to undo,
+        #    which is what was asked for ("if I say nothing, put it back").
+        #    To KEEP it: delete _RAKE_EXTRAS_TRIAL_UNTIL and its date test.
+        #    To drop it early: restore show_rake_extras=(sa_id == '7526-3392')
+        #    below and delete these three names.
+        #    NOTE: `date` is function-local from the import further down, so
+        #    this must go through _today() and compare as a tuple — see that
+        #    helper. Using `date` here raised UnboundLocalError and 500'd the
+        #    whole dashboard; the prod check caught it.
+        _RAKE_EXTRAS_TRIAL_SA = '4406-1298'
+        _RAKE_EXTRAS_TRIAL_UNTIL = (2026, 12, 2)            # inclusive
+        _t = _today()
+        _in_rake_trial = (sa_id == _RAKE_EXTRAS_TRIAL_SA
+                          and (_t.year, _t.month, _t.day)
+                          <= _RAKE_EXTRAS_TRIAL_UNTIL)
+        _show_rake_extras = (sa_id == '7526-3392') or _in_rake_trial
+
+        # ── Same trial window: under each "My Agents" row that really is on two
+        #    rates, print the split as its own line — "קש 60% = 781.21 ·
+        #    טורנירים 40% = 27.60". The arithmetic is done HERE from the very
+        #    numbers behind the purple chip (ring/mtt × the two percentages), so
+        #    the line cannot contradict it and the template only prints. Rows
+        #    with no separate tournament rate get nothing, which is what keeps
+        #    the list quiet (the user picked this over showing every row).
+        agent_split_lines = {}
+        if _in_rake_trial:
+            for _ag_id, _ag in agents_map.items():
+                _ring = float(_ag.get('ring_rake') or 0)
+                _m = float(_ag.get('mtt_rake') or 0)
+                if _m <= 0.005:
+                    continue                      # nothing to split
+                _pct = _ag.get('rake_pct') or 0
+                _mpct = _ag.get('mtt_rake_pct')
+                _via_player = False
+                if _mpct is None:
+                    # An agent who plays under his own id can carry the split on
+                    # his PLAYER row instead (Nike 123). His agent row has no
+                    # percentage of its own, so take it from the player config
+                    # and say so on the line.
+                    _ppct = player_rake_configs.get(_ag_id)
+                    _pmpct = player_mtt_configs.get(_ag_id)
+                    if _ppct and _pmpct is not None:
+                        _pct, _mpct, _via_player = _ppct, _pmpct, True
+                if _mpct is None:
+                    continue                      # one rate on everything
+                _cash_amt = round(_ring * _pct / 100.0, 2)
+                _mtt_amt = round(_m * _mpct / 100.0, 2)
+                agent_split_lines[_ag_id] = {
+                    'ring': round(_ring, 2),
+                    'mtt': round(_m, 2),
+                    'pct_s': '%g' % float(_pct),
+                    'mtt_pct_s': '%g' % float(_mpct),
+                    'cash_amt': _cash_amt,
+                    'mtt_amt': _mtt_amt,
+                    'total': round(_cash_amt + _mtt_amt, 2),
+                    'via_player': _via_player,
+                }
+
         # kenny777 ONLY: players with no rake config count as 100% kept toward
         # "נשאר לי". Computed here where total_rake / child_sas / rake_refund_list
         # are all in their FINAL state. Top-down so the agent/sub-agent hierarchy
@@ -2621,6 +2695,11 @@ def _dashboard_impl(template_override=None):
         # + child-SA totals. For KENNY this is club-free (his self-row is SPC T,
         # not a managed club, and managed-club players are excluded from direct
         # players), so no club rake leaks in. Club rake stays in the club panel.
+        # Deliberately still kenny777 ONLY, NOT _show_rake_extras: the sum
+        # below is club-free only because of HIS structure. Mangisto San has 12
+        # managed clubs and ~15k of club rake, so reusing this formula for him
+        # could fold club rake into "נשאר לי". His trial panel therefore shows
+        # what he keeps from the rows IN the panel, with the plain footnote.
         unconfigured_player_rake = 0.0
         if sa_id == '7526-3392':
             # All PLAYER rake = direct players + agents (each once) + child-SA
@@ -2710,7 +2789,8 @@ def _dashboard_impl(template_override=None):
                                rake_refund_list=rake_refund_list,
                                total_rake_refund=total_rake_refund,
                                unconfigured_player_rake=unconfigured_player_rake,
-                               show_rake_extras=(sa_id == '7526-3392'),
+                               show_rake_extras=_show_rake_extras,
+                               agent_split_lines=agent_split_lines,
                                club_rake_refund_list=club_rake_refund_list,
                                club_rake_refund_total=club_rake_refund_total,
                                my_rake_pct=my_rake_pct,
