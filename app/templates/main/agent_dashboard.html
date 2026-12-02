@@ -1254,11 +1254,19 @@ function clearDashboardSearch() {
 }
 
 function toggleAccordion(header) {
+    // Walk to the real .accordion-body instead of assuming it is the very next
+    // sibling: an agent row can carry an extra line between the header and its
+    // body (the cash/tournament split line), and taking nextElementSibling
+    // blindly toggled THAT instead of the players table.
     var body = header.nextElementSibling;
+    while (body && !body.classList.contains('accordion-body')) {
+        body = body.nextElementSibling;
+    }
+    if (!body) { return; }
     var arrow = header.querySelector('.accordion-arrow');
     var open = body.style.display !== 'none';
     body.style.display = open ? 'none' : 'block';
-    arrow.style.transform = open ? '' : 'rotate(90deg)';
+    if (arrow) { arrow.style.transform = open ? '' : 'rotate(90deg)'; }
 }
 
 function toggleRecord(btn, playerId) {
