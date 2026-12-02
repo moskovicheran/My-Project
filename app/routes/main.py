@@ -138,18 +138,6 @@ def _mtt_by_player(use_archive=False, archive_buckets=None, upload_ids=None):
         return {}
 
 
-def _today():
-    """Today's date, for callers that cannot touch the name `date`.
-
-    `_dashboard_impl` does `from datetime import date, timedelta` part-way
-    through its body, which makes `date` a FUNCTION-LOCAL for the whole
-    function — so reading `date` anywhere earlier in it raises
-    UnboundLocalError and 500s the dashboard. Anything in that function that
-    needs today's date goes through this module-level helper instead.
-    """
-    return date.today()
-
-
 def _agent_rake_amount(rake, mtt, pct, mtt_pct):
     """Rake × the agent's deal, honouring a separate tournament rate."""
     rake = float(rake or 0)
@@ -2625,36 +2613,28 @@ def _dashboard_impl(template_override=None):
             if _r.get('player_id') and _r.get('player_id') in _paid_rake_pids:
                 _r['paid'] = True
 
-        # ── TRIAL (Mangisto San, 4406-1298): the "שלי / נשאר לי" extras that
-        #    kenny777 has, on his own dashboard for two days so he can say
-        #    whether they suit him. Opened 2026-12-01 at the user's request.
-        #    It EXPIRES BY ITSELF after 2026-12-02 — from 2026-12-03 his
-        #    dashboard is back to the plain refund panel with nothing to undo,
-        #    which is what was asked for ("if I say nothing, put it back").
-        #    To KEEP it: delete _RAKE_EXTRAS_TRIAL_UNTIL and its date test.
-        #    To drop it early: restore show_rake_extras=(sa_id == '7526-3392')
-        #    below and delete these three names.
-        #    NOTE: `date` is function-local from the import further down, so
-        #    this must go through _today() and compare as a tuple — see that
-        #    helper. Using `date` here raised UnboundLocalError and 500'd the
-        #    whole dashboard; the prod check caught it.
-        _RAKE_EXTRAS_TRIAL_SA = '4406-1298'
-        _RAKE_EXTRAS_TRIAL_UNTIL = (2026, 12, 2)            # inclusive
-        _t = _today()
-        _in_rake_trial = (sa_id == _RAKE_EXTRAS_TRIAL_SA
-                          and (_t.year, _t.month, _t.day)
-                          <= _RAKE_EXTRAS_TRIAL_UNTIL)
-        _show_rake_extras = (sa_id == '7526-3392') or _in_rake_trial
+        # The per-row "שלי" and the "סה"כ רייק שחקנים" / "נשאר לי אחרי ההחזר"
+        # footer in the refund panel. Tried on Mangisto San for two days from
+        # 2026-12-01 and KEPT at his request on 2026-12-02, so this is now a
+        # plain list of the boxes that get it — no date gate any more.
+        _RAKE_EXTRAS_SAS = ('7526-3392',        # kenny777
+                            '4406-1298')        # Mangisto San
+        _show_rake_extras = sa_id in _RAKE_EXTRAS_SAS
 
-        # ── Same trial window: under each "My Agents" row that really is on two
-        #    rates, print the split as its own line — "קש 60% = 781.21 ·
-        #    טורנירים 40% = 27.60". The arithmetic is done HERE from the very
-        #    numbers behind the purple chip (ring/mtt × the two percentages), so
-        #    the line cannot contradict it and the template only prints. Rows
-        #    with no separate tournament rate get nothing, which is what keeps
-        #    the list quiet (the user picked this over showing every row).
+        # ── Under each "My Agents" row that really is on two rates, print the
+        #    split as its own line — "קש 60% = 781.21 · טורנירים 40% = 27.60".
+        #    The arithmetic is done HERE from the very numbers behind the purple
+        #    chip (ring/mtt × the two percentages), so the line cannot contradict
+        #    it and the template only prints. Rows with no separate tournament
+        #    rate get nothing, which is what keeps the list quiet (the user
+        #    picked this density over showing every row). Kept permanently on
+        #    2026-12-02; kenny777 was never asked for and is NOT in this list.
+        #    The line is inserted between an agent's header and its players
+        #    table — see toggleAccordion in agent_dashboard.html, which must
+        #    walk past it rather than take the next sibling.
+        _AGENT_SPLIT_LINE_SAS = ('4406-1298',)  # Mangisto San
         agent_split_lines = {}
-        if _in_rake_trial:
+        if sa_id in _AGENT_SPLIT_LINE_SAS:
             for _ag_id, _ag in agents_map.items():
                 _ring = float(_ag.get('ring_rake') or 0)
                 _m = float(_ag.get('mtt_rake') or 0)
@@ -2826,7 +2806,11 @@ def _dashboard_impl(template_override=None):
         from app.models import (DailyUpload, DailyPlayerStats,
                                 ArchivedPlayerSession, ArchivedUpload,
                                 ArchivedPlayerStats)
-        from datetime import date, timedelta
+        # `date` deliberately NOT imported here: it already comes from the
+        # module-level import, and importing it inside this function made it a
+        # function-local for the WHOLE body — every earlier use then raised
+        # UnboundLocalError and 500'd the dashboard.
+        from datetime import timedelta
         archive_cutoff = date.today() - timedelta(days=90)
 
         # Active sessions (since last reset — fresh count drives default stats)
