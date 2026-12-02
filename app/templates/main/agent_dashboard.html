@@ -517,15 +517,40 @@ function toggleSplitRake() {
             <span style="flex:1; text-align:center;">נשאר אצלי</span>
         </div>
         {% for r in club_rake_refund_list %}
-        <div style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; border-bottom:1px solid #eee; font-size:0.9rem;">
-            <span style="flex:2; display:flex; align-items:center; gap:0.4rem;">
+        {# A club on a separate tournament rate shows the rate as its own badge
+           and, on a second line, what each part is worth in money. Everything
+           here is computed in the route (see club_rake_refund_list) so the line
+           can never disagree with the column beside it. #}
+        {% set _cmtt = r.get('mtt_rake_pct') %}
+        <div style="display:flex; justify-content:space-between; align-items:center; padding:0.5rem 0; {% if _cmtt is none or (r.mtt_rake or 0) <= 0.005 %}border-bottom:1px solid #eee;{% endif %} font-size:0.9rem;">
+            <span style="flex:2; display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
                 <strong>{{ r.name }}</strong>
                 <span class="rake-split-badge">{{ r.rake_pct|int }}%</span>
+                {% if _cmtt is not none %}
+                <span style="background:#fdefe3; color:#b2560d; font-size:0.68rem; font-weight:700; padding:0.05rem 0.4rem; border-radius:8px;"
+                      title="רייק קש {{ r.ring_rake|comma }} ב-{{ r.rake_pct|int }}% · רייק טורנירים {{ r.mtt_rake|comma }} ב-{{ _cmtt|int }}%">
+                    טורנירים {{ _cmtt|int }}%
+                </span>
+                {% endif %}
             </span>
             <span style="flex:1; text-align:center;" class="muted">{{ r.total_rake|comma }}</span>
             <span style="flex:1; text-align:center; color:#f59e0b; font-weight:700;">{{ r.refund|comma }}</span>
             <span style="flex:1; text-align:center; color:#888;">{{ r.club_net|comma }}</span>
         </div>
+        {# The money line only where there IS tournament rake: two clubs can
+           share one config row (SPC TP / SPC PK), and a club with no rake at
+           all would otherwise print a line of zeros. #}
+        {% if _cmtt is not none and (r.mtt_rake or 0) > 0.005 %}
+        {% set _cring_amt = (r.ring_rake * (r.rake_pct or 0) / 100)|round(2) %}
+        {% set _cmtt_amt = (r.mtt_rake * (_cmtt or 0) / 100)|round(2) %}
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap; padding:0 0 0.5rem; border-bottom:1px solid #eee; font-size:0.78rem; color:#8a6a3a;">
+            <span style="white-space:nowrap;">קש {{ r.ring_rake|comma }} × <strong>{{ r.rake_pct|round(1) }}%</strong> = <strong>{{ _cring_amt|comma }}</strong></span>
+            <span style="color:#c9b08a;">•</span>
+            <span style="white-space:nowrap;">טורנירים {{ r.mtt_rake|comma }} × <strong style="color:#b2560d;">{{ _cmtt|round(1) }}%</strong> = <strong style="color:#b2560d;">{{ _cmtt_amt|comma }}</strong></span>
+            <span style="color:#c9b08a;">•</span>
+            <span style="white-space:nowrap;">סה"כ לבעל המועדון <strong>{{ r.refund|comma }}</strong></span>
+        </div>
+        {% endif %}
         {% endfor %}
         <div style="display:flex; justify-content:space-between; align-items:center; padding:0.6rem 0 0; font-size:0.95rem; font-weight:700;">
             <span style="flex:2;">סה"כ</span>

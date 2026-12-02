@@ -2116,6 +2116,7 @@ def get_club_totals(club_id, upload_ids=None, archive_period_id=None,
 
     if not club_name:
         return {'total_rake': 0.0, 'net_rake': 0.0, 'rake_pct': 0,
+                'mtt_rake': 0.0, 'rake_mtt_pct': None, 'ring_rake': 0.0,
                 'total_pnl': 0.0, 'total_hands': 0, 'player_count': 0,
                 'club_name': ''}
 
@@ -2126,6 +2127,8 @@ def get_club_totals(club_id, upload_ids=None, archive_period_id=None,
         sqlfunc.sum(StatsModel.rake),
         sqlfunc.sum(StatsModel.pnl),
         sqlfunc.sum(StatsModel.hands),
+        # Tournament rake, for a club carrying its own tournament rate.
+        sqlfunc.sum(StatsModel.mtt_rake),
     ).filter(_club_pred,
              and_(StatsModel.role != 'Name Entry', StatsModel.role.isnot(None), StatsModel.role != ''),
              *scope_filters).first()
@@ -2146,13 +2149,35 @@ def get_club_totals(club_id, upload_ids=None, archive_period_id=None,
     # Net rake = club's configured keep-percent. No config → 0% kept (neutral).
     club_rc = RakeConfig.query.filter_by(entity_type='club', entity_id=club_id).first()
     rake_pct = club_rc.rake_percent if club_rc else 0
-    net_rake = round(total_rake * rake_pct / 100, 2)
+    # A club may carry a separate tournament rate; NULL = one rate on all,
+    # which is what every club did before this was configurable.
+    rake_mtt_pct = getattr(club_rc, 'mtt_rake_percent', None)
+    total_mtt = round(min(float(stats[4] or 0), max(total_rake, 0.0)), 2)
+    net_rake = club_rake_amount(total_rake, total_mtt, rake_pct, rake_mtt_pct)
 
     return {
         'total_rake': total_rake, 'net_rake': net_rake, 'rake_pct': rake_pct,
+        'mtt_rake': total_mtt, 'rake_mtt_pct': rake_mtt_pct,
+        'ring_rake': round(total_rake - total_mtt, 2),
         'total_pnl': total_pnl, 'total_hands': total_hands,
         'player_count': player_count, 'club_name': club_name,
     }
+
+
+def club_rake_amount(rake, mtt, pct, mtt_pct):
+    """Club rake x the owner's percentage, honouring a tournament rate.
+
+    Same arithmetic as `_agent_rake_amount` in app/routes/main.py -- kept as
+    its own copy because routes.main imports THIS module, so importing back
+    would be circular. mtt_pct None = one rate on everything (the behaviour
+    every club had before a tournament % could be set).
+    """
+    rake = float(rake or 0)
+    if mtt_pct is None:
+        return round(rake * float(pct or 0) / 100.0, 2)
+    m = max(0.0, min(float(mtt or 0), max(rake, 0.0)))
+    return round((rake - m) * float(pct or 0) / 100.0
+                 + m * float(mtt_pct) / 100.0, 2)
 
 
 def get_player_overrides(player_ids=None):

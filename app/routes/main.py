@@ -875,6 +875,8 @@ def _dashboard_impl(template_override=None):
                 sqlfunc.max(StatsModel.sa_id), sqlfunc.max(StatsModel.agent_id),
                 sqlfunc.sum(StatsModel.pnl), sqlfunc.sum(StatsModel.rake),
                 sqlfunc.sum(StatsModel.hands),
+                # Tournament rake, for a club on a separate tournament rate.
+                sqlfunc.sum(StatsModel.mtt_rake),
             ).filter(*base_filters).group_by(StatsModel.player_id).all()
 
             # Nickname map
@@ -907,9 +909,11 @@ def _dashboard_impl(template_override=None):
             agents_no_sa = {}
             no_sa = []
             total_rake = 0
+            total_mtt_rake = 0
             total_pnl = 0
             total_hands = 0
-            for pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val, hands_val in club_players_db:
+            for (pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val, hands_val,
+                 mtt_val) in club_players_db:
                 _ov = overrides_map.get(pid)
                 if _ov:
                     if _ov.get('sa_id'):
@@ -926,6 +930,7 @@ def _dashboard_impl(template_override=None):
                 r = round(float(rake_val or 0), 2)
                 h = int(hands_val or 0)
                 total_rake += r
+                total_mtt_rake += float(mtt_val or 0)
                 total_pnl += p
                 total_hands += h
                 member = {'player_id': pid, 'nickname': nick, 'pnl_total': p, 'rake_total': r, 'hands': h}
@@ -965,7 +970,12 @@ def _dashboard_impl(template_override=None):
             from app.models import RakeConfig
             club_rc = RakeConfig.query.filter(RakeConfig.entity_type == 'club', db.or_(RakeConfig.entity_id == club_id, RakeConfig.entity_name == club_id)).first()
             rake_pct = club_rc.rake_percent if club_rc else 100
-            net_rake = round(total_rake * rake_pct / 100, 2)
+            # A separate tournament rate on the club splits this the same way
+            # an agent's deal is split; NULL keeps one rate on everything.
+            rake_mtt_pct = getattr(club_rc, 'mtt_rake_percent', None)
+            _club_mtt = round(min(total_mtt_rake, max(total_rake, 0.0)), 2)
+            net_rake = _agent_rake_amount(total_rake, _club_mtt, rake_pct,
+                                          rake_mtt_pct)
 
             # Sort all player lists by PnL for the club dashboard:
             # positives first (largest win), negatives next (biggest loss first), zeros last.
@@ -2372,6 +2382,10 @@ def _dashboard_impl(template_override=None):
                     sqlfunc.max(SM.agent_id),
                     sqlfunc.sum(SM.pnl),
                     sqlfunc.sum(SM.rake),
+                    # Tournament rake too, so a club on a separate tournament
+                    # rate can be split the same way an agent is. Rows uploaded
+                    # before the split feature carry mtt_rake = 0.
+                    sqlfunc.sum(SM.mtt_rake),
                 ).filter(*club_filters
                 ).group_by(SM.player_id).all()
 
@@ -2405,12 +2419,15 @@ def _dashboard_impl(template_override=None):
                 club_sas = {}
                 no_sa = []
                 club_rake = 0
+                club_mtt_rake = 0
                 club_pnl = 0
-                for pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val in club_players_db:
+                for (pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val,
+                     mtt_val) in club_players_db:
                     p = round(float(pnl_val or 0) + club_cross.get(pid, 0)
                               + club_xfer.get(pid, 0), 2)
                     r = round(float(rake_val or 0), 2)
                     club_rake += r
+                    club_mtt_rake += float(mtt_val or 0)
                     club_pnl += p
                     member = {'player_id': pid, 'nickname': nick, 'pnl_total': p, 'rake_total': r}
 
@@ -2431,11 +2448,13 @@ def _dashboard_impl(template_override=None):
                         no_sa.append(member)
 
                 club_rake = round(club_rake, 2)
+                club_mtt_rake = round(min(club_mtt_rake, max(club_rake, 0.0)), 2)
                 club_pnl = round(club_pnl, 2)
 
                 # Flat list of all members for simple display
                 all_club_members = []
-                for pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val in club_players_db:
+                for (pid, nick, sa_id_val, ag_id_val, pnl_val, rake_val,
+                     mtt_val) in club_players_db:
                     sa_nick = all_nicknames.get(sa_id_val, sa_id_val) if sa_id_val and sa_id_val != '-' else '-'
                     ag_nick = all_nicknames.get(ag_id_val, ag_id_val) if ag_id_val and ag_id_val != '-' else '-'
                     all_club_members.append({
@@ -2464,14 +2483,22 @@ def _dashboard_impl(template_override=None):
                 total_pnl += club_pnl
                 club_rc = RakeConfig.query.filter(RakeConfig.entity_type == 'club', db.or_(RakeConfig.entity_id == cfg.managed_club_id, RakeConfig.entity_name == cfg.managed_club_id)).first()
                 keeps_pct = club_rc.rake_percent if club_rc else 0
-                net = round(club_rake * (100 - keeps_pct) / 100, 2)
+                # A club may carry its own tournament rate, exactly like an
+                # agent: NULL keeps today's behaviour (one rate on everything).
+                keeps_mtt_pct = getattr(club_rc, 'mtt_rake_percent', None)
+                owner = _agent_rake_amount(club_rake, club_mtt_rake,
+                                           keeps_pct, keeps_mtt_pct)
+                net = round(club_rake - owner, 2)
                 club_net_rake += net
                 club_keeps_pct = keeps_pct
                 club_rake_refund_list.append({
                     'name': display_name, 'rake_pct': keeps_pct,
-                    'total_rake': club_rake,                                    # ברוטו
-                    'refund': round(club_rake * keeps_pct / 100, 2),            # נטו לסוכן
-                    'club_net': round(club_rake * (100 - keeps_pct) / 100, 2),  # נשאר אצלי
+                    'mtt_rake_pct': keeps_mtt_pct,
+                    'total_rake': club_rake,                      # ברוטו
+                    'mtt_rake': club_mtt_rake,                    # מתוכו טורנירים
+                    'ring_rake': round(club_rake - club_mtt_rake, 2),
+                    'refund': owner,                              # נטו לבעל המועדון
+                    'club_net': net,                              # נשאר אצלי
                 })
                 managed_clubs.append(club_obj)
 
@@ -4689,17 +4716,25 @@ def export_agent_account():
         name = club_id_to_name.get(cfg.managed_club_id, '')
         if name:
             cr = SM.query.with_entities(
-                sqlfunc.sum(SM.rake), sqlfunc.sum(SM.pnl)
+                sqlfunc.sum(SM.rake), sqlfunc.sum(SM.pnl),
+                sqlfunc.sum(SM.mtt_rake)
             ).filter(SM.club == name, *scope).first()
             rake = round(float(cr[0] or 0), 2)
             pnl = round(float(cr[1] or 0), 2)
+            mtt = round(min(float(cr[2] or 0), max(rake, 0.0)), 2)
             club_rc = RakeConfig.query.filter(RakeConfig.entity_type == 'club', db.or_(RakeConfig.entity_id == cfg.managed_club_id, RakeConfig.entity_name == cfg.managed_club_id)).first()
             agent_pct = club_rc.rake_percent if club_rc else 0
-            agent_net = round(rake * agent_pct / 100, 2)        # the agent's share
-            club_net = round(rake * (100 - agent_pct) / 100, 2)  # the club's share
-            club_rows.append({'מועדון': name, 'Rake': rake, 'P&L': pnl,
-                              'אחוז בעל המועדון %': agent_pct,
-                              'נטו לבעל המועדון': agent_net, 'נשאר אצלי': club_net})
+            agent_mtt_pct = getattr(club_rc, 'mtt_rake_percent', None)
+            # Honours a club's own tournament rate; NULL = one rate on all.
+            agent_net = _agent_rake_amount(rake, mtt, agent_pct, agent_mtt_pct)
+            club_net = round(rake - agent_net, 2)               # the club's share
+            _crow = {'מועדון': name, 'Rake': rake, 'P&L': pnl,
+                     'אחוז בעל המועדון %': agent_pct,
+                     'נטו לבעל המועדון': agent_net, 'נשאר אצלי': club_net}
+            if agent_mtt_pct is not None:
+                _crow['אחוז טורנירים %'] = agent_mtt_pct
+                _crow['רייק טורנירים'] = mtt
+            club_rows.append(_crow)
             total_club_rake += agent_net
 
     # Expenses — not date-bound to uploads, always included
@@ -5289,17 +5324,25 @@ def export_agent_players():
             cr = SM.query.with_entities(
                 sqlfunc.sum(SM.pnl), sqlfunc.sum(SM.rake),
                 sqlfunc.sum(SM.hands), sqlfunc.count(sqlfunc.distinct(SM.player_id)),
+                sqlfunc.sum(SM.mtt_rake),
             ).filter(SM.club == name, and_(SM.role != 'Name Entry', SM.role.isnot(None), SM.role != ''), *scope).first()
             club_rc = RakeConfig.query.filter(RakeConfig.entity_type == 'club', db.or_(RakeConfig.entity_id == cfg.managed_club_id, RakeConfig.entity_name == cfg.managed_club_id)).first()
             agent_pct = club_rc.rake_percent if club_rc else 0
+            agent_mtt_pct = getattr(club_rc, 'mtt_rake_percent', None)
             rake = round(float(cr[1] or 0), 2)
-            agent_net = round(rake * agent_pct / 100, 2)         # the agent's share
-            club_net = round(rake * (100 - agent_pct) / 100, 2)  # the club's share
-            club_rows.append({
+            mtt = round(min(float(cr[4] or 0), max(rake, 0.0)), 2)
+            # Honours a club's own tournament rate; NULL = one rate on all.
+            agent_net = _agent_rake_amount(rake, mtt, agent_pct, agent_mtt_pct)
+            club_net = round(rake - agent_net, 2)               # the club's share
+            _crow = {
                 'מועדון': name, 'שחקנים': int(cr[3] or 0),
                 'P&L': round(float(cr[0] or 0) + _club_xfer.get(name, 0), 2), 'Rake': rake,
                 'אחוז בעל המועדון %': agent_pct, 'נטו לבעל המועדון': agent_net, 'נשאר אצלי': club_net,
-            })
+            }
+            if agent_mtt_pct is not None:
+                _crow['אחוז טורנירים %'] = agent_mtt_pct
+                _crow['רייק טורנירים'] = mtt
+            club_rows.append(_crow)
         club_rows.sort(key=lambda x: x['Rake'], reverse=True)
         if club_rows:
             club_rows.append({
