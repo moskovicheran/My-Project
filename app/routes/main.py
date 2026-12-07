@@ -22,7 +22,7 @@ AGENTS_HIDE_PERSONAL_BREAKDOWN = {'9319-6677', '7622-3272', '2348-7516'}  # Shlo
 # writes, no schema. Extend the date to keep the trial running; to make it
 # permanent delete this constant, the wa_share_trial arguments, the
 # {% if wa_share_trial %} guards and app/templates/_wa_share.html.
-WA_SHARE_TRIAL_LAST_DAY = date(2026, 12, 9)
+WA_SHARE_TRIAL_LAST_DAY = date(2026, 12, 16)
 
 
 def _wa_share_trial_active():
