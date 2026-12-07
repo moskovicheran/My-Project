@@ -2289,7 +2289,10 @@ def agent_view(sa_id):
                 _ssort(_ag.get('members'))
         _ssort(_mc.get('no_sa_members'))
 
+    # Temporary WhatsApp-share trial (see WA_SHARE_TRIAL_LAST_DAY in main.py).
+    from app.routes.main import _wa_share_trial_active
     return render_template('admin/agent_view.html',
+                           wa_share_trial=_wa_share_trial_active(),
                            sa_nick=sa_nick, sa_id=sa_id,
                            my_sa=my_sa, child_sas=child_sas,
                            managed_clubs=managed_clubs,

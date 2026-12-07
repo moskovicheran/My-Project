@@ -15,6 +15,21 @@ INCOME_CATEGORIES = ['משכורת', 'פרילנס', 'השקעות', 'מתנה',
 # "הרייק שלי (X%)" and net/percentage helper columns/rows are stripped.
 AGENTS_HIDE_PERSONAL_BREAKDOWN = {'9319-6677', '7622-3272', '2348-7516'}  # Shlomi (sarbuvx), BlindersT, shiraz44
 
+# TEMPORARY TRIAL — "send the report on WhatsApp" buttons beside the XLS
+# buttons on the agent dashboard and on /admin/agent-view. Shown through
+# this date INCLUSIVE; from the day after they stop rendering on their own
+# and both pages return to their previous look. UI only — no new route, no
+# writes, no schema. Extend the date to keep the trial running; to make it
+# permanent delete this constant, the wa_share_trial arguments, the
+# {% if wa_share_trial %} guards and app/templates/_wa_share.html.
+WA_SHARE_TRIAL_LAST_DAY = date(2026, 12, 9)
+
+
+def _wa_share_trial_active():
+    """True while the temporary WhatsApp-share buttons should render."""
+    return date.today() <= WA_SHARE_TRIAL_LAST_DAY
+
+
 # Subset of the above who should still see the "(X%)" badge next to "הרייק שלי"
 # on their dashboard card — the gross "רייק אישי" stays hidden, but they know
 # which percentage their net earning represents.
@@ -2811,6 +2826,7 @@ def _dashboard_impl(template_override=None):
                                self_other_clubs=self_other_clubs_for_template,
                                agent_transfers=agent_transfers,
                                hide_personal_breakdown=hide_personal_breakdown,
+                               wa_share_trial=_wa_share_trial_active(),
                                show_my_pct=show_my_pct)
 
     # Admin preview of any player's dashboard via ?view_player=<player_id>
