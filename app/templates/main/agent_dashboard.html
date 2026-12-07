@@ -1560,8 +1560,8 @@ body.dark .dp-reset { color:#ff6b6b; }
         <h3 id="exportModalTitle">הורדת דוח</h3>
         <p id="exportModalHint">בחר סוג דוח:</p>
         <div class="export-modal-btns">
-            <a id="exportFullLink" href="#" class="export-btn-full" onclick="return _exportPick('full');">📊 דוח מלא - כל הסוכנים והשחקנים</a>
-            <a id="exportAgentsLink" href="#" class="export-btn-agents" onclick="return _exportPick('agents');">📋 דוח לפי סוכנים - גיליון לכל סוכן</a>
+            <a id="exportFullLink" href="#" class="export-btn-full" onclick="return _exportPick('full', this);">📊 דוח מלא - כל הסוכנים והשחקנים</a>
+            <a id="exportAgentsLink" href="#" class="export-btn-agents" onclick="return _exportPick('agents', this);">📋 דוח לפי סוכנים - גיליון לכל סוכן</a>
             <a href="#" onclick="closeExportModal(); return false;" class="export-btn-cancel">ביטול</a>
         </div>
     </div>
@@ -1611,6 +1611,9 @@ function _exportApply(nick, full, agents, wa) {
     if (hint) hint.textContent = wa ? 'בחר איזה דוח לשלוח:' : 'בחר סוג דוח:';
     var f = document.getElementById('exportFullLink');
     var a = document.getElementById('exportAgentsLink');
+    // drop any report armed for a previous card (the partial, hence
+    // _waClear, goes away with the trial — so never assume it is there)
+    if (typeof _waClear === 'function') { _waClear(f); _waClear(a); }
     if (wa) {
         f.removeAttribute('href'); a.removeAttribute('href');
         f.style.cursor = 'pointer'; a.style.cursor = 'pointer';
@@ -1619,12 +1622,14 @@ function _exportApply(nick, full, agents, wa) {
     }
     document.getElementById('exportModal').classList.add('active');
 }
-function _exportPick(which) {
+function _exportPick(which, el) {
     if (!_exportCtx.wa) return true;          // plain download, follow the href
-    closeExportModal();
-    shareWhatsApp(null, which === 'full' ? _exportCtx.full : _exportCtx.agents, _exportCtx.nick);
+    // Do NOT close the modal: this link turns into "שלח עכשיו" and the user's
+    // next tap is what calls navigator.share(), with a fresh activation.
+    shareWhatsApp(el, which === 'full' ? _exportCtx.full : _exportCtx.agents, _exportCtx.nick);
     return false;
 }
+
 function showClubExportChoice(clubId, clubName, realName, wa) {
     // realName is the actual DailyPlayerStats.club value — pass it through so
     // the server can query by name rather than re-resolving from the (possibly

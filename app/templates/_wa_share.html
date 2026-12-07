@@ -44,6 +44,7 @@
 }
 .wa-share-btn:hover:not(:disabled) { background:#25D366; color:#fff; }
 .wa-share-btn:disabled { opacity:0.55; cursor:progress; }
+.wa-share-btn.wa-ready { background:#25D366; color:#fff; }
 .wa-share-btn svg { flex:none; }
 </style>
 
@@ -52,46 +53,91 @@
    The browser cannot hand a file to WhatsApp through a URL, so we fetch the
    xlsx and pass it to the OS share sheet (navigator.share with files) — the
    user picks WhatsApp there and the file never hits the Downloads folder.
-   Browsers without file-sharing support fall back to download + wa.me. */
+
+   TWO TAPS, on purpose. iOS only lets navigator.share() run inside a short
+   window after a tap ("transient user activation"), and that window can
+   expire while the report is still being generated — the share is then
+   refused with NotAllowedError. So the first tap only FETCHES the report and
+   turns the control into "שלח עכשיו"; the second tap calls navigator.share()
+   straight away, with a brand-new activation that cannot have expired.
+   See https://webkit.org/blog/13862/the-user-activation-api/ */
 var _XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 function _waFilename(nick) {
     var d = (window.__selectedDates || '').replace(/,/g, '_');
-    var base = String(nick == null ? '' : nick).replace(/[\\/:*?"<>|]/g, '').trim() || 'report';
+    var base = String(nick == null ? '' : nick).replace(/[\/:*?"<>|]/g, '').trim() || 'report';
     return base + (d ? '_' + d : '') + '_players.xlsx';
 }
 
-function shareWhatsApp(btn, url, nick) {
-    var original = btn ? btn.innerHTML : null;
-    if (btn) { btn.innerHTML = '<span>מכין…</span>'; btn.disabled = true; }
-    var restore = function () {
-        if (btn) { btn.innerHTML = original; btn.disabled = false; }
-    };
+/* Forget anything prepared on this control, and put its label back. Call it
+   whenever the control is about to stand for a DIFFERENT report, or the user
+   would send the previous one. */
+function _waClear(el) {
+    if (!el) return;
+    if (el.__waOriginal != null) el.innerHTML = el.__waOriginal;
+    el.classList.remove('wa-ready');
+    el.__waFile = null; el.__waBlob = null; el.__waBusy = false;
+}
+
+/* Tap 1: fetch. Tap 2: share. */
+function shareWhatsApp(el, url, nick) {
+    if (!el) return;                       // nothing to morph — nothing to do
+    if (el.__waBusy) return;               // still fetching
+    if (el.__waFile) { _waSend(el); return; }   // armed → send on THIS tap
+
+    if (el.__waOriginal == null) el.__waOriginal = el.innerHTML;
+    el.__waBusy = true;
+    el.innerHTML = '<span>מכין…</span>';
+    if ('disabled' in el) el.disabled = true;
+
     fetch(url, { credentials: 'same-origin' }).then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.blob();
     }).then(function (blob) {
         var fname = _waFilename(nick);
         var file;
-        try {
-            file = new File([blob], fname, { type: _XLSX_MIME });
-        } catch (e) {
-            file = null;
-        }
-        var caption = 'דוח ' + (nick || '');
+        try { file = new File([blob], fname, { type: _XLSX_MIME }); } catch (e) { file = null; }
+        el.__waBusy = false;
+        if ('disabled' in el) el.disabled = false;
+        el.__waBlob = blob;
+        el.__waName = fname;
+        el.__waCaption = 'דוח ' + (nick || '');
         if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
-            return navigator.share({ files: [file], title: fname, text: caption })
-                .then(restore, function (err) {
-                    restore();
-                    // The user closing the share sheet is not an error.
-                    if (!err || err.name !== 'AbortError') _waFallback(blob, fname, caption);
-                });
+            el.__waFile = file;
+            el.innerHTML = '<span>📤 שלח עכשיו</span>';
+            el.classList.add('wa-ready');
+        } else {
+            // No file sharing here — there is nothing to wait for, so take the
+            // download route right away.
+            el.innerHTML = el.__waOriginal;
+            _waFallback(blob, fname, el.__waCaption);
         }
-        restore();
-        _waFallback(blob, fname, caption);
     }).catch(function (e) {
-        restore();
+        el.__waBusy = false;
+        if ('disabled' in el) el.disabled = false;
+        el.innerHTML = el.__waOriginal;
         alert('שגיאה בהכנת הדוח: ' + e.message);
+    });
+}
+
+function _waSend(el) {
+    var file = el.__waFile, blob = el.__waBlob,
+        fname = el.__waName, caption = el.__waCaption;
+    navigator.share({ files: [file], title: fname, text: caption }).then(function () {
+        _waClear(el);
+        if (typeof closeExportModal === 'function') closeExportModal();
+    }, function (err) {
+        var name = err && err.name;
+        // AbortError      — the user closed the sheet.
+        // NotAllowedError — the sheet may still be on screen; a download or an
+        //                   alert here would tear it down under the user's
+        //                   finger, which is exactly the bug this avoids.
+        // Either way: leave the sheet alone and keep the report armed so one
+        // more tap retries.
+        if (name === 'AbortError') { _waClear(el); return; }
+        if (name === 'NotAllowedError') return;
+        _waClear(el);
+        _waFallback(blob, fname, caption);
     });
 }
 
@@ -104,8 +150,13 @@ function _waFallback(blob, fname, caption) {
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(u); }, 60000);
-    alert('הדפדפן הזה לא תומך בשליחת קובץ ישירות לוואטסאפ.\n' +
-          'הקובץ "' + fname + '" ירד למכשיר — וואטסאפ ייפתח כדי לצרף אותו לשיחה.');
+    // Open WhatsApp while the tap may still count, and only TELL the user
+    // afterwards — an alert first would both swallow the activation and close
+    // anything already on screen.
     window.open('https://wa.me/?text=' + encodeURIComponent(caption), '_blank');
+    setTimeout(function () {
+        alert('הדפדפן הזה לא תומך בשליחת הקובץ ישירות לוואטסאפ.\n' +
+              'הקובץ "' + fname + '" ירד למכשיר — אפשר לצרף אותו בוואטסאפ מרשימת הקבצים.');
+    }, 0);
 }
 </script>
