@@ -65,7 +65,7 @@ var _XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sh
 
 /* Bump on every deploy of this file. Shown by the debug panel, so a stale
    page served from the browser cache can be told apart from a live one. */
-var _WA_BUILD = '2026-12-07e';
+var _WA_BUILD = '2026-12-07f';
 
 /* iOS reads the bytes LONG after share() resolves — WhatsApp's "send to"
    screen is still open at that point. Anything we share has to stay
@@ -111,6 +111,81 @@ if (_waDbgOn) {
     window.addEventListener('freeze',    function () { _waDbg('freeze — iOS suspended the page'); });
     window.addEventListener('resume',    function () { _waDbg('resume'); });
 }
+
+/* ── keep-awake, experimental ──────────────────────────────────────────
+   iOS suspends a backgrounded page within seconds, which is what ends the
+   window WhatsApp has to read the file. A page that is PLAYING AUDIO is not
+   suspended, so while a share is in flight we loop an inaudible clip.
+
+   Known cost: iOS gives the page the audio session, which can pause music
+   playing in another app. It is therefore kept as short as possible — it
+   stops the moment you come back, and after 60s regardless — and it can be
+   turned off with no deploy:
+       ...?wakeaudio=0   off, remembered on this device
+       ...?wakeaudio=1   on again
+   Not confirmed to help; the debug panel says whether it started. */
+function _waWakeAudioOn() {
+    try {
+        var m = /[?&]wakeaudio=([01])/.exec(location.search);
+        if (m) localStorage.setItem('waWakeAudio', m[1]);
+        return localStorage.getItem('waWakeAudio') !== '0';
+    } catch (e) { return true; }
+}
+
+/* An inaudible WAV, built here so there is no asset to ship. Samples are 1 of
+   32767 rather than 0: digital silence can be dropped by the audio stack, and
+   then it holds nothing open. */
+function _waSilentWav(seconds) {
+    var rate = 8000, n = Math.floor(rate * seconds), total = 44 + n * 2;
+    var buf = new ArrayBuffer(total), v = new DataView(buf);
+    function tag(off, str) { for (var i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); }
+    tag(0, 'RIFF'); v.setUint32(4, total - 8, true); tag(8, 'WAVE');
+    tag(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+    tag(36, 'data'); v.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++) v.setInt16(44 + i * 2, 1, true);
+    var u8 = new Uint8Array(buf), bin = '';
+    for (var j = 0; j < u8.length; j++) bin += String.fromCharCode(u8[j]);
+    return 'data:audio/wav;base64,' + btoa(bin);
+}
+
+var _waAudio = null, _waAudioTimer = null;
+
+/* Must run inside the tap, BEFORE navigator.share() — share() spends the
+   user activation, and play() would then be refused. */
+function _waKeepAwakeStart() {
+    if (!_waWakeAudioOn()) { _waDbg('keep-awake: off on this device'); return; }
+    try {
+        if (!_waAudio) {
+            _waAudio = document.createElement('audio');
+            _waAudio.src = _waSilentWav(0.5);
+            _waAudio.loop = true;
+            _waAudio.preload = 'auto';
+            _waAudio.setAttribute('playsinline', '');
+            _waAudio.style.display = 'none';
+            document.body.appendChild(_waAudio);
+        }
+        var p = _waAudio.play();
+        if (p && p.then) p.then(function () { _waDbg('keep-awake: playing'); },
+                                function (e) { _waDbg('keep-awake REFUSED: ' + (e && e.name)); });
+        if (_waAudioTimer) clearTimeout(_waAudioTimer);
+        _waAudioTimer = setTimeout(_waKeepAwakeStop, 60000);
+    } catch (e) {
+        _waDbg('keep-awake failed: ' + e.message);
+    }
+}
+
+function _waKeepAwakeStop() {
+    if (_waAudioTimer) { clearTimeout(_waAudioTimer); _waAudioTimer = null; }
+    if (_waAudio && !_waAudio.paused) { _waAudio.pause(); _waDbg('keep-awake: stopped'); }
+}
+
+/* Back on screen → the share is over, give the audio session straight back. */
+document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') _waKeepAwakeStop();
+});
+window.addEventListener('pagehide', _waKeepAwakeStop);
 
 function _waFilename(nick) {
     var d = (window.__selectedDates || '').replace(/,/g, '_');
@@ -185,6 +260,7 @@ function _waSend(el) {
 
     _waDbgT0 = Date.now();
     _waDbg('tap 2 — share() files-only: ' + fname);
+    _waKeepAwakeStart();   // before share(): share() spends the activation
     // FILES ONLY. WhatsApp on iOS drops the attachment when text or a url
     // travels with it: https://github.com/w3c/web-share/issues/279
     navigator.share({ files: [file] }).then(function () {
