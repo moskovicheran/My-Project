@@ -63,15 +63,53 @@
    See https://webkit.org/blog/13862/the-user-activation-api/ */
 var _XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
+/* Bump on every deploy of this file. Shown by the debug panel, so a stale
+   page served from the browser cache can be told apart from a live one. */
+var _WA_BUILD = '2026-12-07d';
+
+/* iOS reads the bytes LONG after share() resolves — WhatsApp's "send to"
+   screen is still open at that point. Anything we share has to stay
+   referenced for the life of the page, or the picker loses the file and
+   closes by itself. */
+var _waKeepAlive = [];
+
+/* ── optional on-device log: add ?wadebug=1 to the page URL ───────────── */
+var _waDbgOn = /[?&]wadebug=1/.test(location.search);
+var _waDbgT0 = 0;
+function _waDbg(msg) {
+    if (!_waDbgOn) return;
+    var box = document.getElementById('waDbgBox');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 'waDbgBox';
+        box.style.cssText = 'position:fixed;left:0;right:0;bottom:0;max-height:45vh;' +
+            'overflow:auto;background:#111;color:#4f4;font:11px/1.45 monospace;' +
+            'padding:6px 8px;z-index:99999;direction:ltr;text-align:left;white-space:pre-wrap;';
+        var x = document.createElement('button');
+        x.textContent = '✕';
+        x.style.cssText = 'position:sticky;top:0;float:left;background:#333;color:#fff;' +
+            'border:0;padding:2px 8px;font:12px monospace;';
+        x.onclick = function () { box.remove(); };
+        box.appendChild(x);
+        var head = document.createElement('div');
+        head.textContent = 'wa-debug · build ' + _WA_BUILD + '\n' + navigator.userAgent;
+        box.appendChild(head);
+    }
+    var line = document.createElement('div');
+    line.textContent = '+' + (_waDbgT0 ? Date.now() - _waDbgT0 : 0) + 'ms  ' + msg;
+    box.appendChild(line);
+    if (!box.parentNode) document.body.appendChild(box);
+    box.scrollTop = box.scrollHeight;
+}
+
 function _waFilename(nick) {
     var d = (window.__selectedDates || '').replace(/,/g, '_');
-    var base = String(nick == null ? '' : nick).replace(/[\/:*?"<>|]/g, '').trim() || 'report';
+    var base = String(nick == null ? '' : nick).replace(/[\\/:*?"<>|]/g, '').trim() || 'report';
     return base + (d ? '_' + d : '') + '_players.xlsx';
 }
 
-/* Forget anything prepared on this control, and put its label back. Call it
-   whenever the control is about to stand for a DIFFERENT report, or the user
-   would send the previous one. */
+/* Forget anything prepared on this control, and put its label back. The bytes
+   themselves stay alive in _waKeepAlive if they were ever shared. */
 function _waClear(el) {
     if (!el) return;
     if (el.__waOriginal != null) el.innerHTML = el.__waOriginal;
@@ -79,12 +117,17 @@ function _waClear(el) {
     el.__waFile = null; el.__waBlob = null; el.__waBusy = false;
 }
 
-/* Tap 1: fetch. Tap 2: share. */
+/* Tap 1: fetch. Tap 2: share. iOS only lets navigator.share() run inside a
+   short window after a tap ("transient user activation"), and that window can
+   expire while the report is still being generated.
+   See https://webkit.org/blog/13862/the-user-activation-api/ */
 function shareWhatsApp(el, url, nick) {
-    if (!el) return;                       // nothing to morph — nothing to do
-    if (el.__waBusy) return;               // still fetching
+    if (!el) return;
+    if (el.__waBusy) return;                    // still fetching
     if (el.__waFile) { _waSend(el); return; }   // armed → send on THIS tap
 
+    _waDbgT0 = Date.now();
+    _waDbg('tap 1 — fetching ' + url);
     if (el.__waOriginal == null) el.__waOriginal = el.innerHTML;
     el.__waBusy = true;
     el.innerHTML = '<span>מכין…</span>';
@@ -102,13 +145,13 @@ function shareWhatsApp(el, url, nick) {
         el.__waBlob = blob;
         el.__waName = fname;
         el.__waCaption = 'דוח ' + (nick || '');
-        if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+        var can = !!(file && navigator.canShare && navigator.canShare({ files: [file] }));
+        _waDbg('fetched ' + blob.size + 'B, file=' + !!file + ', canShare=' + can);
+        if (can) {
             el.__waFile = file;
             el.innerHTML = '<span>📤 שלח עכשיו</span>';
             el.classList.add('wa-ready');
         } else {
-            // No file sharing here — there is nothing to wait for, so take the
-            // download route right away.
             el.innerHTML = el.__waOriginal;
             _waFallback(blob, fname, el.__waCaption);
         }
@@ -116,6 +159,7 @@ function shareWhatsApp(el, url, nick) {
         el.__waBusy = false;
         if ('disabled' in el) el.disabled = false;
         el.innerHTML = el.__waOriginal;
+        _waDbg('fetch FAILED: ' + e.message);
         alert('שגיאה בהכנת הדוח: ' + e.message);
     });
 }
@@ -123,25 +167,35 @@ function shareWhatsApp(el, url, nick) {
 function _waSend(el) {
     var file = el.__waFile, blob = el.__waBlob,
         fname = el.__waName, caption = el.__waCaption;
-    navigator.share({ files: [file], title: fname, text: caption }).then(function () {
+
+    // Hold the data for the life of the page — see _waKeepAlive above.
+    _waKeepAlive.push(file, blob);
+    while (_waKeepAlive.length > 16) _waKeepAlive.shift();
+
+    _waDbgT0 = Date.now();
+    _waDbg('tap 2 — share() files-only: ' + fname);
+    // FILES ONLY. WhatsApp on iOS drops the attachment when text or a url
+    // travels with it: https://github.com/w3c/web-share/issues/279
+    navigator.share({ files: [file] }).then(function () {
+        _waDbg('share() resolved (file kept alive)');
         _waClear(el);
         if (typeof closeExportModal === 'function') closeExportModal();
     }, function (err) {
-        var name = err && err.name;
+        var name = (err && err.name) || '?';
+        _waDbg('share() REJECTED: ' + name + ' — ' + ((err && err.message) || ''));
         // AbortError      — the user closed the sheet.
         // NotAllowedError — the sheet may still be on screen; a download or an
         //                   alert here would tear it down under the user's
-        //                   finger, which is exactly the bug this avoids.
-        // Either way: leave the sheet alone and keep the report armed so one
-        // more tap retries.
+        //                   finger.
         if (name === 'AbortError') { _waClear(el); return; }
-        if (name === 'NotAllowedError') return;
+        if (name === 'NotAllowedError') return;   // stay armed, one more tap retries
         _waClear(el);
         _waFallback(blob, fname, caption);
     });
 }
 
 function _waFallback(blob, fname, caption) {
+    _waDbg('fallback: download + wa.me');
     var u = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = u;
